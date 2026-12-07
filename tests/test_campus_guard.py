@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import datetime
 import logging
 import tempfile
 import unittest
@@ -10,7 +9,6 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from campus_guard.campus_net import (
-    CampusNetworkDaemon,
     _login_csu_drcom,
     _login_custom_http,
     _login_generic_drcom,
@@ -19,7 +17,6 @@ from campus_guard.campus_net import (
     probe_connectivity,
 )
 from campus_guard.config import ConfigManager
-from campus_guard.dorm_checkin import DormCheckinDaemon, is_in_window, resolve_checkin_mode
 from campus_guard.logger import RedactingFilter
 from campus_guard.net_monitor import _select_nics, format_speed
 from campus_guard.vault import SecretVault, _fernet_decrypt, _fernet_encrypt, mask_account
@@ -53,13 +50,12 @@ class TestConfigAndLogger(unittest.TestCase):
     def test_config_deep_merge_and_persistence(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cm = ConfigManager(data_dir=Path(tmp))
-            cm.update({"campus": {"carrier": "telecom"}, "checkin": {"window_start": "20:30"}})
+            cm.update({"campus": {"carrier": "telecom"}, "monitor": {"auto_dock": False}})
             cm2 = ConfigManager(data_dir=Path(tmp))
             cfg = cm2.get()
             self.assertEqual(cfg["campus"]["carrier"], "telecom")
             self.assertEqual(cfg["campus"]["adapter"], "auto")
-            self.assertEqual(cfg["checkin"]["window_start"], "20:30")
-            self.assertEqual(cfg["checkin"]["window_end"], "23:30")
+            self.assertFalse(cfg["monitor"]["auto_dock"])
 
     def test_log_redacting_filter(self) -> None:
         flt = RedactingFilter()
@@ -141,43 +137,6 @@ class TestCampusNet(unittest.TestCase):
             ok, msg = _login_generic_drcom("u", "p", "campus", "10.0.0.2", "http://10.0.0.1")
             self.assertFalse(ok)
             self.assertIn("unreachable", msg)
-
-
-class TestDormCheckin(unittest.TestCase):
-    def test_window_boundaries(self) -> None:
-        self.assertFalse(is_in_window(datetime.datetime(2026, 12, 7, 19, 59), "20:00", "23:30"))
-        self.assertTrue(is_in_window(datetime.datetime(2026, 12, 7, 20, 0), "20:00", "23:30"))
-        self.assertTrue(is_in_window(datetime.datetime(2026, 12, 7, 23, 30), "20:00", "23:30"))
-        self.assertFalse(is_in_window(datetime.datetime(2026, 12, 7, 23, 31), "20:00", "23:30"))
-        # Cross-midnight window test
-        self.assertTrue(is_in_window(datetime.datetime(2026, 12, 7, 0, 15), "23:00", "01:00"))
-
-    def test_mode_resolution(self) -> None:
-        self.assertEqual(
-            resolve_checkin_mode({"mode": "auto", "link": "#小程序://智慧学工/uni-app/xxx", "http_api": {"url": ""}}),
-            "wechat_rpa",
-        )
-        self.assertEqual(
-            resolve_checkin_mode({"mode": "auto", "link": "https://example.com/checkin", "http_api": {"url": ""}}),
-            "browser_open",
-        )
-        self.assertEqual(
-            resolve_checkin_mode({"mode": "auto", "link": "", "http_api": {"url": "https://api.example.com/punch"}}),
-            "http_api",
-        )
-
-    @patch("campus_guard.dorm_checkin.requests.request")
-    def test_http_api_checkin_marks_done_today(self, mock_req: MagicMock) -> None:
-        mock_req.return_value = MagicMock(status_code=200, text='{"code":0,"msg":"打卡成功"}')
-        with tempfile.TemporaryDirectory() as tmp:
-            cm = ConfigManager(data_dir=Path(tmp))
-            cm.update({"checkin": {"mode": "http_api", "http_api": {"url": "https://api.example.com/checkin"}}})
-            vault = SecretVault(data_dir=Path(tmp))
-            daemon = DormCheckinDaemon(cm, vault)
-            self.assertFalse(daemon.is_done_today())
-            ok, _ = daemon.trigger_now(manual=True)
-            self.assertTrue(ok)
-            self.assertTrue(daemon.is_done_today())
 
 
 class TestNetMonitor(unittest.TestCase):
