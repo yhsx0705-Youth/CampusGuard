@@ -68,7 +68,7 @@ python main.py --uninstall-autostart
 ## 使用与测试指南
 
 ### 一、校园网无缝重连
-1. 在设置中心「校园网自动重连」页填入账号、密码、运营商（`cmcc` 移动 / `telecom` 电信 / `unicom` 联通 / `campus` 校园网）。
+1. 在设置中心「校园网自动重连」页填入账号、密码、运营商（配置项选 `cmcc` 移动 / `telecom` 电信 / `unicom` 联通 / `campus` 校园网，中南大学协议底层会自动映射为 `@cmccn` / `@telecomn` / `@unicomn`，并支持无 `n` 后缀自动兜底）。
 2. 默认协议选择 `auto` 即可自动识别中南大学 Dr.COM、通用 Dr.COM、锐捷 ePortal、深澜 Srun；若学校网关特殊，可切换为 `custom_http` 填入抓包模板。
 3. 立即测试一次认证：
    ```bash
