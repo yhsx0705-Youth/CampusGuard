@@ -67,6 +67,13 @@ CSU_CARRIER_SUFFIX = {
     "campus": "",
 }
 
+CSU_CARRIER_FALLBACK_SUFFIX = {
+    "cmcc": "@cmcc",
+    "telecom": "@telecom",
+    "unicom": "@unicom",
+    "campus": "",
+}
+
 CARRIER_LABELS = {
     "cmcc": "中国移动",
     "telecom": "中国电信",
@@ -250,48 +257,50 @@ def _login_csu_drcom(
     portal_urls: List[str],
 ) -> Tuple[bool, str]:
     """Central South University (中南大学) Dr.COM / ePortal login."""
-    suffix = CSU_CARRIER_SUFFIX.get(carrier, "@cmccn")
-    user_account = f",0,{username}{suffix}"
+    primary_suffix = CSU_CARRIER_SUFFIX.get(carrier, "@cmccn")
+    fallback_suffix = CSU_CARRIER_FALLBACK_SUFFIX.get(carrier, "")
+    suffix_candidates = list(dict.fromkeys([primary_suffix, fallback_suffix]))
     session = _direct_session()
     last_err = "未连接到认证网关"
 
-    for url in portal_urls:
-        if not url:
-            continue
-        try:
-            params = {
-                "callback": "dr1003",
-                "login_method": "1",
-                "user_account": user_account,
-                "user_password": password,
-                "wlan_user_ip": local_ip,
-                "wlan_user_ipv6": "",
-                "wlan_user_mac": "000000000000",
-                "wlan_ac_ip": "",
-                "wlan_ac_name": "",
-                "jsVersion": "4.1.3",
-                "terminal_type": "1",
-                "lang": "zh-cn",
-                "v": str(random.randint(1000, 9999)),
-            }
-            resp = session.get(url, params=params, timeout=5)
-            text = resp.text
-            data = _parse_jsonp(text)
-            if data:
-                result = str(data.get("result", ""))
-                msg = str(data.get("msg", "") or data.get("ret_code", ""))
-                if result == "1" or "已经在线" in msg or "成功" in msg or "already" in msg.lower():
-                    return True, f"认证成功 ({CARRIER_LABELS.get(carrier, carrier)})"
-                last_err = f"网关返回: {msg or text[:120]}"
-                # If explicit password error, don't hammer fallback URLs
-                if any(k in msg for k in ("密码错误", "账号不存在", "欠费", "停机")):
-                    return False, last_err
-            elif any(k in text.lower() for k in ("认证成功", "login success", "already online")):
-                return True, "认证成功"
-            else:
-                last_err = f"HTTP {resp.status_code}: {text[:100]}"
-        except Exception as exc:
-            last_err = f"{url} -> {exc}"
+    for suffix in suffix_candidates:
+        user_account = f",0,{username}{suffix}"
+        for url in portal_urls:
+            if not url:
+                continue
+            try:
+                params = {
+                    "callback": "dr1003",
+                    "login_method": "1",
+                    "user_account": user_account,
+                    "user_password": password,
+                    "wlan_user_ip": local_ip,
+                    "wlan_user_ipv6": "",
+                    "wlan_user_mac": "000000000000",
+                    "wlan_ac_ip": "",
+                    "wlan_ac_name": "",
+                    "jsVersion": "4.1.3",
+                    "terminal_type": "1",
+                    "lang": "zh-cn",
+                    "v": str(random.randint(1000, 9999)),
+                }
+                resp = session.get(url, params=params, timeout=5)
+                text = resp.text
+                data = _parse_jsonp(text)
+                if data:
+                    result = str(data.get("result", ""))
+                    msg = str(data.get("msg", "") or data.get("ret_code", ""))
+                    if result == "1" or "已经在线" in msg or "成功" in msg or "already" in msg.lower():
+                        return True, f"认证成功 ({CARRIER_LABELS.get(carrier, carrier)})"
+                    last_err = f"网关返回: {msg or text[:120]}"
+                    if any(k in msg for k in ("密码错误", "欠费", "停机")):
+                        return False, last_err
+                elif any(k in text.lower() for k in ("认证成功", "login success", "already online")):
+                    return True, "认证成功"
+                else:
+                    last_err = f"HTTP {resp.status_code}: {text[:100]}"
+            except Exception as exc:
+                last_err = f"{url} -> {exc}"
 
     return False, last_err
 
