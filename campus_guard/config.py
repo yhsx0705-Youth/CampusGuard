@@ -74,10 +74,12 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "speed_interval_sec": 1.0,
         "proxy_probe_url": "http://www.gstatic.com/generate_204",
         "proxy_probe_interval_sec": 15.0,
-        "overlay_alpha": 0.90,
+        "overlay_alpha": 0.88,
         "overlay_x": None,
         "overlay_y": None,
         "topmost": True,
+        "auto_dock": True,
+        "compact_mode": False,
     },
 }
 

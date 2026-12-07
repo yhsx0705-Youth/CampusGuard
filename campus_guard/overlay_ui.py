@@ -72,12 +72,22 @@ class CampusGuardApp:
 
         self._drag_x = 0
         self._drag_y = 0
+        self._dragging = False
         self._settings_win: Optional[tk.Toplevel] = None
         self._reminder_win: Optional[tk.Toplevel] = None
+        self._auto_dock = bool(cfg_mon.get("auto_dock", True))
+        self._compact_mode = bool(cfg_mon.get("compact_mode", False))
+        self._topmost = bool(cfg_mon.get("topmost", True))
+        self._docked_edge: Optional[str] = None  # None | 'top' | 'left' | 'right'
+        self._is_hidden_in_edge = False
+        self._expanded_pos: tuple[int, int] = (0, 0)
+        self._dock_after_id: Optional[str] = None
 
         self._build_overlay()
         self._position_window(cfg_mon.get("overlay_x"), cfg_mon.get("overlay_y"))
         self._build_context_menu()
+        self._apply_compact_mode(self._compact_mode, save=False)
+        self.root.after(1800, self._maybe_dock_to_edge)
 
         # Wire daemon callbacks via root.after for thread-safe UI updates
         self.campus_daemon.on_status = lambda st: self.root.after(0, self._update_campus_ui, st)
@@ -105,8 +115,10 @@ class CampusGuardApp:
         if isinstance(x, int) and isinstance(y, int) and 0 <= x < sw - 40 and 0 <= y < sh - 40:
             pos_x, pos_y = x, y
         else:
-            pos_x = max(20, sw - w - 24)
-            pos_y = max(40, sh - h - 72)
+            # Default to top-right edge so auto-dock hides cleanly without blocking desktop icons/taskbar
+            pos_x = max(20, sw - w - 16)
+            pos_y = 0 if self._auto_dock else max(40, sh - h - 72)
+        self._expanded_pos = (pos_x, pos_y)
         self.root.geometry(f"+{pos_x}+{pos_y}")
 
     def _build_overlay(self) -> None:
@@ -138,8 +150,9 @@ class CampusGuardApp:
         btn_cfg.bind("<Button-1>", lambda _e: self.open_settings())
 
         # Row 2: Campus status | Proxy latency | Check-in status
-        row2 = tk.Frame(card, bg=BG_CARD)
-        row2.pack(fill="x", pady=(4, 0))
+        self.row2 = tk.Frame(card, bg=BG_CARD)
+        self.row2.pack(fill="x", pady=(4, 0))
+        row2 = self.row2
 
         self.lbl_campus = tk.Label(
             row2, text="校园网检测中", fg=FG_MUTED, bg=BG_CARD, font=_ui_font(8)
@@ -162,11 +175,14 @@ class CampusGuardApp:
         self.lbl_checkin.pack(side="left")
         self.lbl_checkin.bind("<Button-1>", lambda _e: self._on_checkin_badge_click())
 
-        # Bind drag & right-click to draggable widgets
+        # Bind drag, hover peek/dock, double-click compact toggle, & right-click
+        self.root.bind("<Enter>", self._on_mouse_enter)
+        self.root.bind("<Leave>", self._on_mouse_leave)
         for w in (self.root, card, row1, row2, self.dot_canvas, self.lbl_down, self.lbl_up, self.lbl_campus):
             w.bind("<ButtonPress-1>", self._start_drag)
             w.bind("<B1-Motion>", self._do_drag)
             w.bind("<ButtonRelease-1>", self._end_drag)
+            w.bind("<Double-Button-1>", lambda _e: self._toggle_compact_mode())
             w.bind("<Button-3>", self._show_context_menu)
             if platform.system() == "Darwin":
                 w.bind("<Button-2>", self._show_context_menu)
@@ -180,6 +196,10 @@ class CampusGuardApp:
         self.menu.add_command(label="✅ 标记今日已打卡", command=lambda: self.checkin_daemon.mark_done_today("manual"))
         self.menu.add_command(label="↩️ 重置今日打卡状态", command=self.checkin_daemon.reset_today)
         self.menu.add_separator()
+        self.menu.add_command(label="🔹 切换极简迷你条 (双击)", command=self._toggle_compact_mode)
+        self.menu.add_command(label="🧲 开启/关闭自动贴边隐藏", command=self._toggle_auto_dock)
+        self.menu.add_command(label="📌 切换始终置顶 / 不遮挡窗口", command=self._toggle_topmost)
+        self.menu.add_separator()
         self.menu.add_command(label="⚙ 打开设置中心", command=self.open_settings)
         self.menu.add_command(label="❌ 退出 CampusGuard", command=self.quit_app)
 
@@ -190,6 +210,9 @@ class CampusGuardApp:
             self.menu.grab_release()
 
     def _start_drag(self, event: tk.Event) -> None:
+        self._dragging = True
+        self._cancel_dock_timer()
+        self._expand_from_edge()
         self._drag_x = event.x
         self._drag_y = event.y
 
@@ -199,9 +222,116 @@ class CampusGuardApp:
         self.root.geometry(f"+{x}+{y}")
 
     def _end_drag(self, _event: tk.Event) -> None:
-        self.config_mgr.update(
-            {"monitor": {"overlay_x": self.root.winfo_x(), "overlay_y": self.root.winfo_y()}}
-        )
+        self._dragging = False
+        x, y = self.root.winfo_x(), self.root.winfo_y()
+        self._expanded_pos = (x, y)
+        self.config_mgr.update({"monitor": {"overlay_x": x, "overlay_y": y}})
+        self._schedule_dock_check()
+
+    # ------------------------------------------------------------------
+    # Auto Edge-Dock & Compact Mini-Bar (Zero Desktop Obstruction)
+    # ------------------------------------------------------------------
+
+    def _detect_near_edge(self, x: int, y: int) -> Optional[str]:
+        sw = self.root.winfo_screenwidth()
+        w = max(1, self.root.winfo_width())
+        margin = 28
+        if y <= margin:
+            return "top"
+        if x <= margin:
+            return "left"
+        if x + w >= sw - margin:
+            return "right"
+        return None
+
+    def _cancel_dock_timer(self) -> None:
+        if self._dock_after_id is not None:
+            try:
+                self.root.after_cancel(self._dock_after_id)
+            except Exception:
+                pass
+            self._dock_after_id = None
+
+    def _schedule_dock_check(self, delay_ms: int = 1200) -> None:
+        self._cancel_dock_timer()
+        if self._auto_dock:
+            self._dock_after_id = self.root.after(delay_ms, self._maybe_dock_to_edge)
+
+    def _maybe_dock_to_edge(self) -> None:
+        self._dock_after_id = None
+        if not self._auto_dock or self._dragging or self._is_hidden_in_edge:
+            return
+        # Don't hide if pointer is still inside the window
+        px, py = self.root.winfo_pointerx(), self.root.winfo_pointery()
+        wx, wy = self.root.winfo_x(), self.root.winfo_y()
+        ww, wh = self.root.winfo_width(), self.root.winfo_height()
+        if wx <= px <= wx + ww and wy <= py <= wy + wh:
+            return
+
+        edge = self._detect_near_edge(wx, wy)
+        if not edge:
+            return
+        self._docked_edge = edge
+        self._expanded_pos = (wx, wy)
+        sw = self.root.winfo_screenwidth()
+        peek = 6  # Leave a tiny 6px edge handle
+        if edge == "top":
+            self.root.geometry(f"+{wx}+{-wh + peek}")
+        elif edge == "left":
+            self.root.geometry(f"+{-ww + peek}+{wy}")
+        elif edge == "right":
+            self.root.geometry(f"+{sw - peek}+{wy}")
+        self._is_hidden_in_edge = True
+
+    def _expand_from_edge(self) -> None:
+        if not self._is_hidden_in_edge:
+            return
+        x, y = self._expanded_pos
+        sw = self.root.winfo_screenwidth()
+        w = max(1, self.root.winfo_width())
+        if self._docked_edge == "top":
+            y = 0
+        elif self._docked_edge == "left":
+            x = 0
+        elif self._docked_edge == "right":
+            x = max(0, sw - w)
+        self.root.geometry(f"+{x}+{y}")
+        self._is_hidden_in_edge = False
+
+    def _on_mouse_enter(self, _event: tk.Event) -> None:
+        self._cancel_dock_timer()
+        self._expand_from_edge()
+
+    def _on_mouse_leave(self, _event: tk.Event) -> None:
+        if not self._dragging:
+            self._schedule_dock_check(1000)
+
+    def _apply_compact_mode(self, compact: bool, save: bool = True) -> None:
+        self._compact_mode = compact
+        if compact:
+            self.row2.pack_forget()
+        else:
+            self.row2.pack(fill="x", pady=(4, 0))
+        if save:
+            self.config_mgr.update({"monitor": {"compact_mode": compact}})
+
+    def _toggle_compact_mode(self) -> None:
+        self._expand_from_edge()
+        self._apply_compact_mode(not self._compact_mode, save=True)
+
+    def _toggle_auto_dock(self) -> None:
+        self._auto_dock = not self._auto_dock
+        self.config_mgr.update({"monitor": {"auto_dock": self._auto_dock}})
+        if not self._auto_dock:
+            self._cancel_dock_timer()
+            self._expand_from_edge()
+        else:
+            self._schedule_dock_check(500)
+
+    def _toggle_topmost(self) -> None:
+        self._topmost = not self._topmost
+        self.config_mgr.update({"monitor": {"topmost": self._topmost}})
+        self._apply_window_attrs(self._topmost, float(self.config_mgr.get()["monitor"].get("overlay_alpha", 0.88)))
 
     def _on_checkin_badge_click(self) -> None:
         if self.checkin_daemon.is_done_today():
@@ -479,6 +609,8 @@ class CampusGuardApp:
         v_probe = tk.StringVar(value=cfg["monitor"]["proxy_probe_url"])
         v_alpha = tk.DoubleVar(value=float(cfg["monitor"]["overlay_alpha"]))
         v_topmost = tk.BooleanVar(value=bool(cfg["monitor"]["topmost"]))
+        v_autodock = tk.BooleanVar(value=bool(cfg["monitor"].get("auto_dock", True)))
+        v_compact = tk.BooleanVar(value=bool(cfg["monitor"].get("compact_mode", False)))
 
         ttk.Label(tab_mon, text="监测网卡模式：").grid(row=0, column=0, sticky="e", pady=5)
         ttk.Combobox(tab_mon, textvariable=v_nic, values=nic_choices, state="readonly", width=33).grid(row=0, column=1, sticky="w", pady=5)
@@ -490,9 +622,11 @@ class CampusGuardApp:
         ttk.Label(tab_mon, text="悬浮窗透明度：").grid(row=3, column=0, sticky="e", pady=5)
         ttk.Scale(tab_mon, from_=0.55, to=1.0, variable=v_alpha, length=240).grid(row=3, column=1, sticky="w", pady=5)
 
-        ttk.Checkbutton(tab_mon, text="悬浮窗始终置顶", variable=v_topmost).grid(row=4, column=1, sticky="w", pady=6)
+        ttk.Checkbutton(tab_mon, text="靠边自动隐藏（鼠标移到边缘时滑出，零遮挡）", variable=v_autodock).grid(row=4, column=1, sticky="w", pady=3)
+        ttk.Checkbutton(tab_mon, text="极简超薄单行迷你条（双击悬浮窗也可切换）", variable=v_compact).grid(row=5, column=1, sticky="w", pady=3)
+        ttk.Checkbutton(tab_mon, text="悬浮窗始终置顶（取消后不遮挡浏览器/游戏）", variable=v_topmost).grid(row=6, column=1, sticky="w", pady=3)
 
-        ttk.Label(tab_mon, text=f"数据目录：{self.config_mgr.data_dir}", foreground="#64748B").grid(row=5, column=0, columnspan=2, sticky="w", pady=(14, 0))
+        ttk.Label(tab_mon, text=f"数据目录：{self.config_mgr.data_dir}", foreground="#64748B").grid(row=7, column=0, columnspan=2, sticky="w", pady=(10, 0))
 
         # Bottom Save / Cancel bar
         bar = ttk.Frame(win, padding=(10, 4, 10, 10))
@@ -536,10 +670,19 @@ class CampusGuardApp:
                         "proxy_probe_url": v_probe.get().strip(),
                         "overlay_alpha": round(float(v_alpha.get()), 2),
                         "topmost": v_topmost.get(),
+                        "auto_dock": v_autodock.get(),
+                        "compact_mode": v_compact.get(),
                     },
                 }
             )
-            self._apply_window_attrs(v_topmost.get(), float(v_alpha.get()))
+            self._topmost = v_topmost.get()
+            self._auto_dock = v_autodock.get()
+            self._apply_window_attrs(self._topmost, float(v_alpha.get()))
+            self._apply_compact_mode(v_compact.get(), save=False)
+            if not self._auto_dock:
+                self._expand_from_edge()
+            else:
+                self._schedule_dock_check(500)
             self.campus_daemon.trigger_reconnect_now()
             self.net_monitor.trigger_proxy_probe_now()
             messagebox.showinfo("已保存", "所有配置已加密保存并即时生效！", parent=win)
