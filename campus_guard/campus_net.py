@@ -576,8 +576,17 @@ class CampusNetworkDaemon:
             if discovered_portal and "eportal" in discovered_portal:
                 p = urlparse(discovered_portal)
                 urls.append(f"{p.scheme or 'http'}://{p.netloc}/eportal/portal/login")
-            if cfg.get("portal_url"):
-                urls.append(cfg["portal_url"])
+            cfg_portal = str(cfg.get("portal_url", "")).strip()
+            if cfg_portal:
+                # If a user pasted the web page URL (e.g. https://portal.csu.edu.cn/a79.htm),
+                # automatically map it to the backend Dr.COM login API (:802 / :801).
+                if "a79.htm" in cfg_portal.lower() or "eportal/portal/login" not in cfg_portal.lower():
+                    p = urlparse(cfg_portal)
+                    host = p.hostname or "portal.csu.edu.cn"
+                    urls.append(f"http://{host}:802/eportal/portal/login")
+                    urls.append(f"http://{host}:801/eportal/portal/login")
+                else:
+                    urls.append(cfg_portal)
             urls.extend(cfg.get("portal_fallback_urls", []))
             # Deduplicate preserving order
             dedup_urls = list(dict.fromkeys(urls))

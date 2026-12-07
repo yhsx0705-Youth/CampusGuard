@@ -39,8 +39,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     },
     "checkin": {
         "enabled": True,
-        "title": "宿舍平安打卡",
-        "link": "",
+        "title": "智慧学工平安打卡",
+        "link": "#小程序://智慧学工/uni-app/BBPZ4QUIoy9zNZq",
         "mode": "auto",  # auto | wechat_rpa | http_api | browser_open | wechat_assist
         "window_start": "20:00",
         "window_end": "23:30",

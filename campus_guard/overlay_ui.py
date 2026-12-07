@@ -537,15 +537,16 @@ class CampusGuardApp:
 
         ttk.Label(tab_net, text="认证网关地址：").grid(row=6, column=0, sticky="e", pady=4)
         ttk.Entry(tab_net, textvariable=v_portal, width=36).grid(row=6, column=1, sticky="w", pady=4)
+        ttk.Label(tab_net, text="中南大学保持默认即可（对应 portal.csu.edu.cn/a79.htm 后台接口）", foreground="#64748B").grid(row=7, column=1, sticky="w")
 
-        ttk.Label(tab_net, text="检测间隔(秒)：").grid(row=7, column=0, sticky="e", pady=4)
-        ttk.Entry(tab_net, textvariable=v_interval, width=12).grid(row=7, column=1, sticky="w", pady=4)
+        ttk.Label(tab_net, text="检测间隔(秒)：").grid(row=8, column=0, sticky="e", pady=4)
+        ttk.Entry(tab_net, textvariable=v_interval, width=12).grid(row=8, column=1, sticky="w", pady=4)
 
         ttk.Label(
             tab_net,
             text=f"🔒 加密后端：{self.vault.backend_name}（密码加密存放，不写入明文配置）",
             foreground="#059669",
-        ).grid(row=8, column=0, columnspan=2, sticky="w", pady=(10, 4))
+        ).grid(row=9, column=0, columnspan=2, sticky="w", pady=(10, 4))
 
         # --- Tab 2: Dorm Check-in ---
         tab_chk = ttk.Frame(nb, padding=12)
@@ -584,21 +585,27 @@ class CampusGuardApp:
         ttk.Label(win_row, text="  失败重试(分)：").pack(side="left")
         ttk.Entry(win_row, textvariable=v_remind, width=5).pack(side="left")
 
-        ttk.Label(tab_chk, text="HTTP接口(可选)：").grid(row=4, column=0, sticky="e", pady=4)
-        ttk.Entry(tab_chk, textvariable=v_api_url, width=38).grid(row=4, column=1, sticky="w", pady=4)
+        ttk.Label(
+            tab_chk,
+            text="── 以下 3 项为高级可选（普通同学全部留空即可，不用填！）──",
+            foreground="#059669",
+        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(10, 4))
 
-        ttk.Label(tab_chk, text="接口Token(加密)：").grid(row=5, column=0, sticky="e", pady=4)
-        ttk.Entry(tab_chk, textvariable=v_token, show="•", width=38).grid(row=5, column=1, sticky="w", pady=4)
+        ttk.Label(tab_chk, text="HTTP接口(留空即可)：").grid(row=5, column=0, sticky="e", pady=4)
+        ttk.Entry(tab_chk, textvariable=v_api_url, width=36).grid(row=5, column=1, sticky="w", pady=4)
 
-        ttk.Label(tab_chk, text="手机推送Webhook：").grid(row=6, column=0, sticky="e", pady=4)
-        ttk.Entry(tab_chk, textvariable=v_webhook, width=38).grid(row=6, column=1, sticky="w", pady=4)
+        ttk.Label(tab_chk, text="接口Token(留空即可)：").grid(row=6, column=0, sticky="e", pady=4)
+        ttk.Entry(tab_chk, textvariable=v_token, show="•", width=36).grid(row=6, column=1, sticky="w", pady=4)
+
+        ttk.Label(tab_chk, text="手机推送(留空即可)：").grid(row=7, column=0, sticky="e", pady=4)
+        ttk.Entry(tab_chk, textvariable=v_webhook, width=36).grid(row=7, column=1, sticky="w", pady=4)
 
         btn_test_chk = ttk.Button(
             tab_chk,
             text="立即测试打卡",
             command=lambda: self.checkin_daemon.trigger_now(manual=True),
         )
-        btn_test_chk.grid(row=7, column=1, sticky="w", pady=(10, 0))
+        btn_test_chk.grid(row=8, column=1, sticky="w", pady=(10, 0))
 
         # --- Tab 3: Speed Overlay & Proxy ---
         tab_mon = ttk.Frame(nb, padding=12)
