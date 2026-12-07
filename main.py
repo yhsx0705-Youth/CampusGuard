@@ -1,4 +1,4 @@
-"""CampusGuard entry point: seamless campus auto-login + unattended dorm check-in + desktop speed overlay."""
+"""CampusGuard entry point: seamless campus auto-login + lightweight desktop speed & proxy overlay."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from pathlib import Path
 
 from campus_guard.campus_net import CARRIER_LABELS, CampusNetworkDaemon
 from campus_guard.config import ConfigManager
-from campus_guard.dorm_checkin import DormCheckinDaemon
 from campus_guard.logger import setup_logger
 from campus_guard.net_monitor import NetworkMonitorDaemon
 from campus_guard.vault import SecretVault, mask_account
@@ -95,18 +94,16 @@ def _interactive_setup(config_mgr: ConfigManager, vault: SecretVault) -> None:
 
     print("运营商可选：", ", ".join(f"{k}({v})" for k, v in CARRIER_LABELS.items()))
     carrier = input(f"运营商 [{cfg['campus']['carrier']}]: ").strip() or cfg["campus"]["carrier"]
-    link = input(f"宿舍打卡链接 [{cfg['checkin']['link']}]: ").strip() or cfg["checkin"]["link"]
 
-    config_mgr.update({"campus": {"carrier": carrier}, "checkin": {"link": link}})
+    config_mgr.update({"campus": {"carrier": carrier}})
     print("✅ 配置已加密保存！账号密码不会写入任何明文文件。\n")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="CampusGuard: 校园网无缝重连 + 宿舍全自动打卡 + 桌面网速悬浮窗")
+    parser = argparse.ArgumentParser(description="CampusGuard: 校园网掉认证无缝重连 + 桌面网速与代理延迟悬浮窗")
     parser.add_argument("--headless", action="store_true", help="无界面纯后台运行（不显示桌面悬浮窗）")
-    parser.add_argument("--setup", action="store_true", help="交互式安全配置账号密码与打卡链接")
+    parser.add_argument("--setup", action="store_true", help="交互式安全配置校园网账号密码")
     parser.add_argument("--login-now", action="store_true", help="立即执行一次校园网认证测试并退出")
-    parser.add_argument("--checkin-now", action="store_true", help="立即执行一次宿舍自动打卡测试并退出")
     parser.add_argument("--install-autostart", action="store_true", help="设置开机静默自启 (Windows / macOS)")
     parser.add_argument("--uninstall-autostart", action="store_true", help="取消开机自启")
     args = parser.parse_args()
@@ -126,7 +123,6 @@ def main() -> None:
         return
 
     campus_daemon = CampusNetworkDaemon(config_mgr, vault)
-    checkin_daemon = DormCheckinDaemon(config_mgr, vault)
     net_monitor = NetworkMonitorDaemon(config_mgr)
 
     if args.login_now:
@@ -134,29 +130,22 @@ def main() -> None:
         print(f"[{'OK' if ok else 'FAIL'}] {msg}")
         sys.exit(0 if ok else 1)
 
-    if args.checkin_now:
-        ok, msg = checkin_daemon.trigger_now(manual=True)
-        print(f"[{'OK' if ok else 'FAIL'}] {msg}")
-        sys.exit(0 if ok else 1)
-
     if args.headless:
         logger.info("Starting CampusGuard in headless mode (vault=%s)", vault.backend_name)
         campus_daemon.start()
-        checkin_daemon.start()
         net_monitor.start()
         try:
             while True:
                 time.sleep(1)
         except KeyboardInterrupt:
             campus_daemon.stop()
-            checkin_daemon.stop()
             net_monitor.stop()
         return
 
     from campus_guard.overlay_ui import CampusGuardApp
 
     logger.info("Starting CampusGuard GUI overlay (vault=%s)", vault.backend_name)
-    app = CampusGuardApp(config_mgr, vault, campus_daemon, checkin_daemon, net_monitor)
+    app = CampusGuardApp(config_mgr, vault, campus_daemon, net_monitor)
     app.run()
 
 
