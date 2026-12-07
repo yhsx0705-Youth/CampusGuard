@@ -256,9 +256,3 @@ class SecretVault:
 
     def get_campus_credentials(self) -> tuple[str, str]:
         return self.get_secret("campus_username"), self.get_secret("campus_password")
-
-    def set_checkin_token(self, token: str) -> None:
-        self.set_secret("checkin_token", token)
-
-    def get_checkin_token(self) -> str:
-        return self.get_secret("checkin_token")

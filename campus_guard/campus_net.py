@@ -192,7 +192,7 @@ def _direct_session() -> requests.Session:
     return s
 
 
-def probe_connectivity(probe_urls: List[str], timeout: float = 2.5) -> Tuple[bool, str]:
+def probe_connectivity(probe_urls: List[str], timeout: float = 1.8) -> Tuple[bool, str]:
     """Check direct internet connectivity and capture captive portal redirect URL if offline.
 
     Returns:
@@ -265,6 +265,7 @@ def _login_csu_drcom(
 
     for suffix in suffix_candidates:
         user_account = f",0,{username}{suffix}"
+        got_server_reply = False
         for url in portal_urls:
             if not url:
                 continue
@@ -284,7 +285,8 @@ def _login_csu_drcom(
                     "lang": "zh-cn",
                     "v": str(random.randint(1000, 9999)),
                 }
-                resp = session.get(url, params=params, timeout=5)
+                resp = session.get(url, params=params, timeout=1.8)
+                got_server_reply = True
                 text = resp.text
                 data = _parse_jsonp(text)
                 if data:
@@ -294,13 +296,16 @@ def _login_csu_drcom(
                         return True, f"认证成功 ({CARRIER_LABELS.get(carrier, carrier)})"
                     last_err = f"网关返回: {msg or text[:120]}"
                     if any(k in msg for k in ("密码错误", "欠费", "停机")):
-                        return False, last_err
+                        return False, f"AUTH_FATAL:{last_err}"
                 elif any(k in text.lower() for k in ("认证成功", "login success", "already online")):
                     return True, "认证成功"
                 else:
                     last_err = f"HTTP {resp.status_code}: {text[:100]}"
             except Exception as exc:
                 last_err = f"{url} -> {exc}"
+        # Only try fallback suffix if the gateway actually replied (avoid wasting timeouts on unreachable hosts)
+        if not got_server_reply:
+            break
 
     return False, last_err
 
@@ -506,6 +511,7 @@ class CampusNetworkDaemon:
         self._wake_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._consecutive_auth_failures = 0
+        self._consecutive_offline_probes = 0
         self._lock = threading.Lock()
 
     def start(self) -> None:
@@ -625,13 +631,22 @@ class CampusNetworkDaemon:
 
             if online:
                 self._consecutive_auth_failures = 0
+                self._consecutive_offline_probes = 0
                 self.status.state = "online"
                 self.status.message = f"校园网在线 ({self.status.ssid or '有线'})"
                 self._emit()
             else:
+                self._consecutive_offline_probes += 1
+                # If a captive portal redirect was detected, reconnect IMMEDIATELY (0 delay).
+                # Only debounce 1s on silent timeout to ignore transient packet jitter.
+                if not portal and self._consecutive_offline_probes < 2:
+                    self._wake_event.wait(timeout=1.0)
+                    self._wake_event.clear()
+                    continue
+
                 if self._consecutive_auth_failures >= 5:
                     self.status.state = "auth_error"
-                    self.status.message = "连续认证失败，已降频等待（可手动重连）"
+                    self.status.message = "账号密码错误，已暂停自动重试（请检查设置）"
                     self._emit()
                     self._wake_event.wait(timeout=60.0)
                     self._wake_event.clear()
@@ -639,12 +654,13 @@ class CampusNetworkDaemon:
                     continue
 
                 self.status.state = "reconnecting"
-                self.status.message = "检测到断网，正在无缝重连..."
+                self.status.message = "检测到断网，正在秒级重连..."
                 self._emit()
 
                 ok, msg = self.attempt_login(discovered_portal=portal)
                 if ok:
                     self._consecutive_auth_failures = 0
+                    self._consecutive_offline_probes = 0
                     self.status.reconnect_count += 1
                     self.status.last_reconnect_ts = time.time()
                     self.status.state = "online"
@@ -652,12 +668,16 @@ class CampusNetworkDaemon:
                     logger.info("Campus reconnect succeeded: %s", msg)
                     self._emit()
                 else:
-                    self._consecutive_auth_failures += 1
+                    is_fatal_auth = msg.startswith("AUTH_FATAL:")
+                    clean_msg = msg.replace("AUTH_FATAL:", "", 1)
+                    if is_fatal_auth:
+                        self._consecutive_auth_failures += 1
                     self.status.state = "offline"
-                    self.status.message = f"重连失败: {msg[:48]}"
-                    logger.warning("Campus reconnect failed (%d): %s", self._consecutive_auth_failures, msg)
+                    self.status.message = f"重连重试中: {clean_msg[:44]}"
+                    logger.warning("Campus reconnect retry (%s): %s", "auth" if is_fatal_auth else "net", clean_msg)
                     self._emit()
-                    cooldown = max(3.0, float(cfg.get("reconnect_cooldown_sec", 5.0)))
+                    # Fast 2s retry on transient network timeout; longer cooldown only on fatal auth error
+                    cooldown = 10.0 if is_fatal_auth else 2.0
                     self._wake_event.wait(timeout=cooldown)
                     self._wake_event.clear()
                     continue

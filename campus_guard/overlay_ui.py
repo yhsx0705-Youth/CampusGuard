@@ -9,18 +9,11 @@ from typing import Optional
 
 from .campus_net import CARRIER_LABELS, CampusNetworkDaemon, CampusStatus
 from .config import ConfigManager
-from .dorm_checkin import (
-    CheckinStatus,
-    DormCheckinDaemon,
-    copy_to_clipboard,
-    launch_wechat,
-)
 from .net_monitor import NetworkMetrics, NetworkMonitorDaemon, list_active_nics
 from .vault import SecretVault
 
 # Palette: calm dark slate floating pill
 BG_CARD = "#141820"
-BG_PANEL = "#1B212C"
 BORDER_COLOR = "#2B3445"
 FG_PRIMARY = "#F1F5F9"
 FG_MUTED = "#94A3B8"
@@ -43,20 +36,18 @@ def _ui_font(size: int, bold: bool = False) -> tuple:
 
 
 class CampusGuardApp:
-    """Main Tkinter desktop overlay + settings center + reminder popup."""
+    """Main Tkinter desktop overlay + settings center."""
 
     def __init__(
         self,
         config_mgr: ConfigManager,
         vault: SecretVault,
         campus_daemon: CampusNetworkDaemon,
-        checkin_daemon: DormCheckinDaemon,
         net_monitor: NetworkMonitorDaemon,
     ) -> None:
         self.config_mgr = config_mgr
         self.vault = vault
         self.campus_daemon = campus_daemon
-        self.checkin_daemon = checkin_daemon
         self.net_monitor = net_monitor
 
         self.root = tk.Tk()
@@ -65,20 +56,19 @@ class CampusGuardApp:
         self.root.configure(bg=BORDER_COLOR)
 
         cfg_mon = self.config_mgr.get()["monitor"]
+        self._topmost = bool(cfg_mon.get("topmost", True))
+        self._auto_dock = bool(cfg_mon.get("auto_dock", True))
+        self._compact_mode = bool(cfg_mon.get("compact_mode", False))
         self._apply_window_attrs(
-            topmost=bool(cfg_mon.get("topmost", True)),
-            alpha=float(cfg_mon.get("overlay_alpha", 0.90)),
+            topmost=self._topmost,
+            alpha=float(cfg_mon.get("overlay_alpha", 0.88)),
         )
 
         self._drag_x = 0
         self._drag_y = 0
         self._dragging = False
         self._settings_win: Optional[tk.Toplevel] = None
-        self._reminder_win: Optional[tk.Toplevel] = None
-        self._auto_dock = bool(cfg_mon.get("auto_dock", True))
-        self._compact_mode = bool(cfg_mon.get("compact_mode", False))
-        self._topmost = bool(cfg_mon.get("topmost", True))
-        self._docked_edge: Optional[str] = None  # None | 'top' | 'left' | 'right'
+        self._docked_edge: Optional[str] = None
         self._is_hidden_in_edge = False
         self._expanded_pos: tuple[int, int] = (0, 0)
         self._dock_after_id: Optional[str] = None
@@ -89,10 +79,8 @@ class CampusGuardApp:
         self._apply_compact_mode(self._compact_mode, save=False)
         self.root.after(1800, self._maybe_dock_to_edge)
 
-        # Wire daemon callbacks via root.after for thread-safe UI updates
+        # Thread-safe UI callbacks
         self.campus_daemon.on_status = lambda st: self.root.after(0, self._update_campus_ui, st)
-        self.checkin_daemon.on_status = lambda st: self.root.after(0, self._update_checkin_ui, st)
-        self.checkin_daemon.on_reminder = lambda t, l, h: self.root.after(0, self._show_reminder_popup, t, l, h)
         self.net_monitor.on_metrics = lambda m: self.root.after(0, self._update_speed_ui, m)
 
     def _apply_window_attrs(self, topmost: bool, alpha: float) -> None:
@@ -115,7 +103,6 @@ class CampusGuardApp:
         if isinstance(x, int) and isinstance(y, int) and 0 <= x < sw - 40 and 0 <= y < sh - 40:
             pos_x, pos_y = x, y
         else:
-            # Default to top-right edge so auto-dock hides cleanly without blocking desktop icons/taskbar
             pos_x = max(20, sw - w - 16)
             pos_y = 0 if self._auto_dock else max(40, sh - h - 72)
         self._expanded_pos = (pos_x, pos_y)
@@ -125,7 +112,7 @@ class CampusGuardApp:
         card = tk.Frame(self.root, bg=BG_CARD, padx=10, pady=7)
         card.pack(padx=1, pady=1)
 
-        # Row 1: Status dot + Speed + Settings button
+        # Row 1: Status dot + Speed + Settings gear
         row1 = tk.Frame(card, bg=BG_CARD)
         row1.pack(fill="x")
 
@@ -149,7 +136,7 @@ class CampusGuardApp:
         btn_cfg.pack(side="right", padx=(8, 0))
         btn_cfg.bind("<Button-1>", lambda _e: self.open_settings())
 
-        # Row 2: Campus status | Proxy latency | Check-in status
+        # Row 2: Campus status | Proxy latency
         self.row2 = tk.Frame(card, bg=BG_CARD)
         self.row2.pack(fill="x", pady=(4, 0))
         row2 = self.row2
@@ -167,14 +154,6 @@ class CampusGuardApp:
         self.lbl_proxy.pack(side="left")
         self.lbl_proxy.bind("<Button-1>", lambda _e: self.net_monitor.trigger_proxy_probe_now())
 
-        tk.Label(row2, text=" · ", fg=BORDER_COLOR, bg=BG_CARD, font=_ui_font(8)).pack(side="left")
-
-        self.lbl_checkin = tk.Label(
-            row2, text="打卡 待办", fg=ACCENT_AMBER, bg=BG_CARD, font=_ui_font(8), cursor="hand2"
-        )
-        self.lbl_checkin.pack(side="left")
-        self.lbl_checkin.bind("<Button-1>", lambda _e: self._on_checkin_badge_click())
-
         # Bind drag, hover peek/dock, double-click compact toggle, & right-click
         self.root.bind("<Enter>", self._on_mouse_enter)
         self.root.bind("<Leave>", self._on_mouse_leave)
@@ -191,10 +170,6 @@ class CampusGuardApp:
         self.menu = tk.Menu(self.root, tearoff=0)
         self.menu.add_command(label="🔄 立即重连校园网", command=self.campus_daemon.trigger_reconnect_now)
         self.menu.add_command(label="⚡ 立即检测代理延迟", command=self.net_monitor.trigger_proxy_probe_now)
-        self.menu.add_separator()
-        self.menu.add_command(label="📋 立即触发宿舍打卡", command=lambda: self.checkin_daemon.trigger_now(manual=True))
-        self.menu.add_command(label="✅ 标记今日已打卡", command=lambda: self.checkin_daemon.mark_done_today("manual"))
-        self.menu.add_command(label="↩️ 重置今日打卡状态", command=self.checkin_daemon.reset_today)
         self.menu.add_separator()
         self.menu.add_command(label="🔹 切换极简迷你条 (双击)", command=self._toggle_compact_mode)
         self.menu.add_command(label="🧲 开启/关闭自动贴边隐藏", command=self._toggle_auto_dock)
@@ -261,7 +236,6 @@ class CampusGuardApp:
         self._dock_after_id = None
         if not self._auto_dock or self._dragging or self._is_hidden_in_edge:
             return
-        # Don't hide if pointer is still inside the window
         px, py = self.root.winfo_pointerx(), self.root.winfo_pointery()
         wx, wy = self.root.winfo_x(), self.root.winfo_y()
         ww, wh = self.root.winfo_width(), self.root.winfo_height()
@@ -274,7 +248,7 @@ class CampusGuardApp:
         self._docked_edge = edge
         self._expanded_pos = (wx, wy)
         sw = self.root.winfo_screenwidth()
-        peek = 6  # Leave a tiny 6px edge handle
+        peek = 14  # Easy-to-hover 14px edge strip (works reliably on HiDPI screens)
         if edge == "top":
             self.root.geometry(f"+{wx}+{-wh + peek}")
         elif edge == "left":
@@ -333,12 +307,6 @@ class CampusGuardApp:
         self.config_mgr.update({"monitor": {"topmost": self._topmost}})
         self._apply_window_attrs(self._topmost, float(self.config_mgr.get()["monitor"].get("overlay_alpha", 0.88)))
 
-    def _on_checkin_badge_click(self) -> None:
-        if self.checkin_daemon.is_done_today():
-            messagebox.showinfo("宿舍打卡", f"今日已完成打卡 ({self.checkin_daemon.status.last_done_time})！")
-        else:
-            self.checkin_daemon.trigger_now(manual=True)
-
     # ------------------------------------------------------------------
     # Live UI Updates
     # ------------------------------------------------------------------
@@ -378,108 +346,8 @@ class CampusGuardApp:
         }
         self.lbl_campus.config(text=short_map.get(st.state, st.message[:12]), fg=c if st.state != "online" else FG_MUTED)
 
-    def _update_checkin_ui(self, st: CheckinStatus) -> None:
-        if st.done_today:
-            self.lbl_checkin.config(text="✓ 已打卡", fg=ACCENT_GREEN)
-        elif st.in_window:
-            self.lbl_checkin.config(text="⏰ 需打卡!", fg=ACCENT_RED)
-        else:
-            self.lbl_checkin.config(text=f"打卡 {st.window_text.split('-')[0]}", fg=ACCENT_AMBER)
-
     # ------------------------------------------------------------------
-    # Dorm Check-in Reminder Popup
-    # ------------------------------------------------------------------
-
-    def _show_reminder_popup(self, title: str, link: str, hint: str) -> None:
-        if self._reminder_win and self._reminder_win.winfo_exists():
-            self._reminder_win.lift()
-            return
-
-        win = tk.Toplevel(self.root)
-        self._reminder_win = win
-        win.title(f"⏰ {title}")
-        win.attributes("-topmost", True)
-        win.configure(bg=BG_PANEL)
-        win.resizable(False, False)
-
-        frame = tk.Frame(win, bg=BG_PANEL, padx=18, pady=16)
-        frame.pack(fill="both", expand=True)
-
-        tk.Label(frame, text=f"⏰ {title}", fg=FG_PRIMARY, bg=BG_PANEL, font=_ui_font(12, bold=True)).pack(anchor="w")
-        tk.Label(
-            frame,
-            text=hint,
-            fg=FG_MUTED,
-            bg=BG_PANEL,
-            font=_ui_font(9),
-            justify="left",
-            wraplength=420,
-        ).pack(anchor="w", pady=(8, 10))
-
-        if link:
-            link_box = tk.Entry(frame, width=54, font=_mono_font(9))
-            link_box.insert(0, link)
-            link_box.configure(state="readonly")
-            link_box.pack(fill="x", pady=(0, 12))
-
-        btns = tk.Frame(frame, bg=BG_PANEL)
-        btns.pack(fill="x")
-
-        tk.Button(
-            btns,
-            text="📋 复制链接",
-            command=lambda: copy_to_clipboard(link),
-            bg="#2563EB",
-            fg="white",
-            relief="flat",
-            padx=10,
-            pady=5,
-        ).pack(side="left", padx=(0, 6))
-
-        tk.Button(
-            btns,
-            text="💬 打开微信",
-            command=launch_wechat,
-            bg="#059669",
-            fg="white",
-            relief="flat",
-            padx=10,
-            pady=5,
-        ).pack(side="left", padx=(0, 6))
-
-        def _mark_done() -> None:
-            self.checkin_daemon.mark_done_today("manual_confirmed")
-            win.destroy()
-
-        tk.Button(
-            btns,
-            text="✅ 今日已打卡",
-            command=_mark_done,
-            bg="#16A34A",
-            fg="white",
-            relief="flat",
-            padx=10,
-            pady=5,
-        ).pack(side="left", padx=(0, 6))
-
-        tk.Button(
-            btns,
-            text="稍后提醒",
-            command=win.destroy,
-            bg="#334155",
-            fg="white",
-            relief="flat",
-            padx=10,
-            pady=5,
-        ).pack(side="right")
-
-        win.update_idletasks()
-        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
-        ww, wh = win.winfo_reqwidth(), win.winfo_reqheight()
-        win.geometry(f"+{(sw - ww) // 2}+{(sh - wh) // 3}")
-
-    # ------------------------------------------------------------------
-    # Settings Center
+    # Settings Center (2 Clean Tabs)
     # ------------------------------------------------------------------
 
     def open_settings(self) -> None:
@@ -489,12 +357,11 @@ class CampusGuardApp:
 
         cfg = self.config_mgr.get()
         cur_user, cur_pwd = self.vault.get_campus_credentials()
-        cur_token = self.vault.get_checkin_token()
 
         win = tk.Toplevel(self.root)
         self._settings_win = win
         win.title("CampusGuard 设置中心")
-        win.geometry("540x470")
+        win.geometry("540x430")
         win.attributes("-topmost", True)
         win.resizable(False, False)
 
@@ -522,8 +389,7 @@ class CampusGuardApp:
         ttk.Entry(tab_net, textvariable=v_pwd, show="•", width=36).grid(row=2, column=1, sticky="w", pady=4)
 
         ttk.Label(tab_net, text="运营商选项：").grid(row=3, column=0, sticky="e", pady=4)
-        carrier_cb = ttk.Combobox(tab_net, textvariable=v_carrier, values=list(CARRIER_LABELS.keys()), state="readonly", width=33)
-        carrier_cb.grid(row=3, column=1, sticky="w", pady=4)
+        ttk.Combobox(tab_net, textvariable=v_carrier, values=list(CARRIER_LABELS.keys()), state="readonly", width=33).grid(row=3, column=1, sticky="w", pady=4)
         ttk.Label(tab_net, text="cmcc=中国移动 | telecom=电信 | unicom=联通 | campus=校园网", foreground="#64748B").grid(row=4, column=1, sticky="w")
 
         ttk.Label(tab_net, text="认证协议：").grid(row=5, column=0, sticky="e", pady=4)
@@ -548,66 +414,7 @@ class CampusGuardApp:
             foreground="#059669",
         ).grid(row=9, column=0, columnspan=2, sticky="w", pady=(10, 4))
 
-        # --- Tab 2: Dorm Check-in ---
-        tab_chk = ttk.Frame(nb, padding=12)
-        nb.add(tab_chk, text=" 宿舍定时打卡 ")
-
-        v_chk_en = tk.BooleanVar(value=cfg["checkin"]["enabled"])
-        v_chk_link = tk.StringVar(value=cfg["checkin"]["link"])
-        v_chk_mode = tk.StringVar(value=cfg["checkin"]["mode"])
-        v_win_s = tk.StringVar(value=cfg["checkin"]["window_start"])
-        v_win_e = tk.StringVar(value=cfg["checkin"]["window_end"])
-        v_remind = tk.StringVar(value=str(cfg["checkin"]["remind_interval_min"]))
-        v_api_url = tk.StringVar(value=cfg["checkin"]["http_api"]["url"])
-        v_token = tk.StringVar(value=cur_token)
-        v_webhook = tk.StringVar(value=cfg["checkin"]["webhook_url"])
-
-        ttk.Checkbutton(tab_chk, text="启用每晚宿舍定时打卡", variable=v_chk_en).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
-
-        ttk.Label(tab_chk, text="打卡链接：").grid(row=1, column=0, sticky="e", pady=4)
-        ttk.Entry(tab_chk, textvariable=v_chk_link, width=38).grid(row=1, column=1, sticky="w", pady=4)
-
-        ttk.Label(tab_chk, text="打卡模式：").grid(row=2, column=0, sticky="e", pady=4)
-        ttk.Combobox(
-            tab_chk,
-            textvariable=v_chk_mode,
-            values=["auto", "wechat_rpa", "http_api", "browser_open", "wechat_assist"],
-            state="readonly",
-            width=35,
-        ).grid(row=2, column=1, sticky="w", pady=4)
-
-        win_row = ttk.Frame(tab_chk)
-        win_row.grid(row=3, column=1, sticky="w", pady=4)
-        ttk.Label(tab_chk, text="打卡时段：").grid(row=3, column=0, sticky="e", pady=4)
-        ttk.Entry(win_row, textvariable=v_win_s, width=8).pack(side="left")
-        ttk.Label(win_row, text=" 至 ").pack(side="left")
-        ttk.Entry(win_row, textvariable=v_win_e, width=8).pack(side="left")
-        ttk.Label(win_row, text="  失败重试(分)：").pack(side="left")
-        ttk.Entry(win_row, textvariable=v_remind, width=5).pack(side="left")
-
-        ttk.Label(
-            tab_chk,
-            text="── 以下 3 项为高级可选（普通同学全部留空即可，不用填！）──",
-            foreground="#059669",
-        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(10, 4))
-
-        ttk.Label(tab_chk, text="HTTP接口(留空即可)：").grid(row=5, column=0, sticky="e", pady=4)
-        ttk.Entry(tab_chk, textvariable=v_api_url, width=36).grid(row=5, column=1, sticky="w", pady=4)
-
-        ttk.Label(tab_chk, text="接口Token(留空即可)：").grid(row=6, column=0, sticky="e", pady=4)
-        ttk.Entry(tab_chk, textvariable=v_token, show="•", width=36).grid(row=6, column=1, sticky="w", pady=4)
-
-        ttk.Label(tab_chk, text="手机推送(留空即可)：").grid(row=7, column=0, sticky="e", pady=4)
-        ttk.Entry(tab_chk, textvariable=v_webhook, width=36).grid(row=7, column=1, sticky="w", pady=4)
-
-        btn_test_chk = ttk.Button(
-            tab_chk,
-            text="立即测试打卡",
-            command=lambda: self.checkin_daemon.trigger_now(manual=True),
-        )
-        btn_test_chk.grid(row=8, column=1, sticky="w", pady=(10, 0))
-
-        # --- Tab 3: Speed Overlay & Proxy ---
+        # --- Tab 2: Speed Overlay & Proxy ---
         tab_mon = ttk.Frame(nb, padding=12)
         nb.add(tab_mon, text=" 网速悬浮窗与代理 ")
 
@@ -644,14 +451,8 @@ class CampusGuardApp:
                 chk_interval = max(1.5, float(v_interval.get()))
             except ValueError:
                 chk_interval = 3.0
-            try:
-                rem_min = max(1, int(v_remind.get()))
-            except ValueError:
-                rem_min = 15
 
             self.vault.set_campus_credentials(v_user.get(), v_pwd.get())
-            if v_token.get():
-                self.vault.set_checkin_token(v_token.get())
 
             self.config_mgr.update(
                 {
@@ -661,16 +462,6 @@ class CampusGuardApp:
                         "adapter": v_adapter.get(),
                         "portal_url": v_portal.get().strip(),
                         "check_interval_sec": chk_interval,
-                    },
-                    "checkin": {
-                        "enabled": v_chk_en.get(),
-                        "link": v_chk_link.get().strip(),
-                        "mode": v_chk_mode.get(),
-                        "window_start": v_win_s.get().strip(),
-                        "window_end": v_win_e.get().strip(),
-                        "remind_interval_min": rem_min,
-                        "http_api": {"url": v_api_url.get().strip()},
-                        "webhook_url": v_webhook.get().strip(),
                     },
                     "monitor": {
                         "nic_mode": v_nic.get(),
@@ -700,7 +491,6 @@ class CampusGuardApp:
 
     def run(self) -> None:
         self.campus_daemon.start()
-        self.checkin_daemon.start()
         self.net_monitor.start()
         try:
             self.root.mainloop()
@@ -709,7 +499,6 @@ class CampusGuardApp:
 
     def stop_all(self) -> None:
         self.campus_daemon.stop()
-        self.checkin_daemon.stop()
         self.net_monitor.stop()
 
     def quit_app(self) -> None:
