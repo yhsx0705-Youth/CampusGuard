@@ -1,0 +1,19 @@
+# Secrets & local runtime files (NEVER commit)
+config.local.json
+secrets.enc
+*.enc
+*.key
+.env
+state.json
+logs/
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+*.spec
